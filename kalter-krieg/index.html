@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Der „Kalte“ Krieg?</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,500..800&family=IBM+Plex+Sans:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="stil.css">
+</head>
+<body>
+<header class="top" id="top" hidden>
+  <div class="top-in">
+    <div class="steps" id="steps" aria-label="Fortschritt"></div>
+    <div class="meter">
+      <div class="lbl"><span>Fieber</span><b id="fv">50</b></div>
+      <div class="bar"><span id="fb"></span><i class="h" id="fh" title="Historischer Wert"></i></div>
+    </div>
+    <div class="who-top" id="who"></div>
+  </div>
+</header>
+<main class="wrap" id="app"></main>
+
+<script>
+/* Adresse der Server-Schnittstelle. Liegt das Spiel im selben Ordner wie api.php, bleibt es bei "api.php".
+   Für GitHub Pages hier die volle Adresse eintragen, z. B. "https://example.org/kalter-krieg/api.php". */
+const API_URL = new URLSearchParams(location.search).get("api") || "api.php";
+</script>
+<script src="inhalte.js"></script>
+<script>
+"use strict";
+const KEY = "kk-spiel-v1";
+const PHASEN = ["lage","quellen","konflikt","us","su","begruendung","folgen","kurve"];
+const app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
+
+const frisch = () => ({
+  modus:null, token:null, name:"", kurs:"", kursname:"", r:0, phase:"start",
+  ch: RUNDEN.map(() => ({zu:{}, kern:"", us:null, su:null, beg:"", gesendet:false})),
+  pos:{wert:null, arg:"", gesendet:false}, kd:null
+});
+let S = frisch();
+try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s && s.ch && s.ch.length === RUNDEN.length) S = s; } catch(e) {}
+
+let serverOk = null;
+let sync = null;
+function save(){
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
+  if (S.modus === "server" && S.token) {
+    clearTimeout(sync);
+    sync = setTimeout(() => api("stand", {stand: spielstand()}).catch(() => {}), 800);
+  }
+}
+const spielstand = () => ({r:S.r, phase:S.phase, ch:S.ch, pos:S.pos});
+
+async function api(a, daten){
+  const res = await fetch(API_URL + (API_URL.includes("?") ? "&" : "?") + "a=" + a, {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(Object.assign({token:S.token}, daten || {}))
+  });
+  let j = null;
+  try { j = await res.json(); } catch(e) { throw new Error("Der Server antwortet nicht wie erwartet."); }
+  if (!j.ok) {
+    if (res.status === 401) { S.token = null; S.modus = null; save(); }
+    throw new Error(j.fehler || "Fehler");
+  }
+  return j;
+}
+async function pruefeServer(){
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 4000);
+    const res = await fetch(API_URL + (API_URL.includes("?") ? "&" : "?") + "a=ping", {signal:ctl.signal});
+    clearTimeout(t);
+    serverOk = (await res.json()).ok === true;
+  } catch(e) { serverOk = false; }
+  if (S.phase === "start") render();
+}
+
+/* ---------- Fieberkurve ---------- */
+function kurve(hist){
+  let eigen = START_FIEBER, h = START_FIEBER;
+  const P = [START_FIEBER], A = [];
+  for (let i = 0; i < RUNDEN.length; i++) {
+    const R = RUNDEN[i], c = S.ch[i];
+    if (hist) { P.push(R.fieber); continue; }
+    if (c.us == null || c.su == null) break;
+    const roh = R.fieber + R.us.o[c.us].f + R.su.o[c.su].f + 0.4 * (eigen - h);
+    if (roh >= 100) A.push(i);
+    eigen = clamp(roh); h = R.fieber;
+    P.push(eigen);
+  }
+  P.atom = A;
+  return P;
+}
+function kurskurve(){
+  if (!S.kd) return [];
+  return [START_FIEBER].concat(RUNDEN.map(R => (S.kd.runden[R.id] || {}).fieber ?? null));
+}
+
+function svgKurve(breite){
+  const W = breite || 760, H = 300, L = 44, Rr = 34, T = 16, B = 54;
+  const n = RUNDEN.length;
+  const x = i => L + i * (W - L - Rr) / n, y = v => T + (100 - v) * (H - T - B) / 100;
+  const linie = (pts, cls, dash) => {
+    let d = ""; pts.forEach((v, i) => { if (v == null) return; d += (d ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); });
+    const dots = pts.map((v, i) => v == null ? "" : `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4" class="${cls}"/>`).join("");
+    return d ? `<path d="${d}" class="${cls}" fill="none" stroke-width="3" ${dash ? 'stroke-dasharray="7 5"' : ""}/>${dots}` : "";
+  };
+  let g = "";
+  [0,25,50,75,100].forEach(v => g += `<line x1="${L}" x2="${W-Rr}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end" class="ax">${v}</text>`);
+  g += `<rect x="${L}" y="${y(100)}" width="${W-L-Rr}" height="${y(85)-y(100)}" class="zone"/><text x="${L+8}" y="${y(100)+15}" class="ax zt">Gefahr eines Atomkriegs</text>`;
+  const labels = ["1949"].concat(RUNDEN.map(R => R.achse[0]));
+  const namen = ["Start"].concat(RUNDEN.map(R => R.achse[1]));
+  labels.forEach((l, i) => g += `<text x="${x(i)}" y="${H-B+20}" text-anchor="middle" class="ax">${esc(l)}</text><text x="${x(i)}" y="${H-B+36}" text-anchor="middle" class="ax sm">${esc(namen[i])}</text>`);
+  const eig = kurve(false), hi = kurve(true), ku = kurskurve().slice(0, S.phase === "ende" ? undefined : eig.length);
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Fieberkurve: eigene, historische und Kurs-Kurve">${g}${linie(hi.slice(0, Math.max(eig.length, 1)), "c-hist", true)}${ku.some((v,i) => i && v != null) ? linie(ku, "c-kurs", false) : ""}${linie(eig, "c-eigen", false)}</svg>`;
+}
+
+/* ---------- Kopfleiste ---------- */
+function kopf(){
+  const top = document.getElementById("top");
+  top.hidden = S.phase === "start" || S.phase === "intro";
+  const st = document.getElementById("steps"); st.innerHTML = "";
+  RUNDEN.forEach((_, i) => { const d = document.createElement("i"); if (i < S.r || S.phase === "ende") d.className = "done"; else if (i === S.r) d.className = "now"; st.appendChild(d); });
+  const k = kurve(false), v = k[k.length - 1];
+  document.getElementById("fv").textContent = v;
+  document.getElementById("fb").style.width = (100 - v) + "%";
+  const hi = kurve(true)[k.length - 1];
+  document.getElementById("fh").style.left = "calc(" + hi + "% - 1px)";
+  document.getElementById("who").innerHTML = S.modus === "server" ? `<span class="mono">${esc(S.name)} · Kurs ${esc(S.kurs)}</span>` : `<span class="mono">ohne Anmeldung</span>`;
+}
+function go(phase){ S.phase = phase; save(); render(); window.scrollTo({top:0}); }
+
+/* ---------- Bausteine ---------- */
+const seite = s => s === "w" ? `<span class="side w">USA</span>` : s === "o" ? `<span class="side o">UdSSR</span>` : `<span class="side n">Weitere</span>`;
+function dossier(R, i, unter){
+  const bild = R.bild ? `style="--bild:url('${R.bild}')"` : "";
+  return `<div class="dossier" ${bild}><div class="rnum">${R.id === "b59" ? "5b" : R.id === "kuba" ? "5a" : i < 4 ? i + 1 : i}</div>
+    <div class="meta"><b>${esc(R.jahr)}</b><span>${esc(R.ort)}</span>${R.kurz ? "<span>Kurzrunde</span>" : ""}</div>
+    <h2>${esc(R.titel)}</h2>${unter ? `<div class="sub">${unter}</div>` : ""}</div>`;
+}
+const weiter = (label, ziel, extra) => `<div class="row"><button class="btn" data-go="${ziel}" ${extra || ""}>${label}</button></div>`;
+
+/* ---------- Bildschirme ---------- */
+function vStart(){
+  const srv = serverOk === null ? `<p class="note">Verbindung zum Kursserver wird geprüft …</p>`
+    : serverOk ? `<form class="stack" id="login">
+        <h3>Mit Geheimnamen anmelden</h3>
+        <p class="note">Wählen Sie einen Geheimnamen, der nicht Ihr echter Name ist, und eine vierstellige PIN. Mit beiden können Sie zu Hause weiterspielen. Ihre Entscheidungen und Begründungen sieht der Kurs ohne Namen.</p>
+        <div class="grid3">
+          <label><span class="q">Kurscode</span><input type="text" name="kurs" autocomplete="off" autocapitalize="characters" maxlength="8" required value="${esc(S.kurs)}"></label>
+          <label><span class="q">Geheimname</span><input type="text" name="name" autocomplete="off" maxlength="24" minlength="3" required></label>
+          <label><span class="q">PIN (4 Ziffern)</span><input type="password" name="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required></label>
+        </div>
+        <p class="err" id="err" role="alert"></p>
+        <div class="row"><button class="btn" type="submit">Anmelden und spielen</button></div>
+      </form>`
+    : `<p class="note">Der Kursserver ist nicht erreichbar. Sie können trotzdem spielen, dann sehen Sie aber nicht, wie Ihr Kurs entschieden hat.</p>`;
+  const laufend = S.modus && (S.r > 0 || S.phase !== "start");
+  return `<section class="stack-l">
+    <div class="poster" style="--bild:url('img/start.webp')"><div class="half w"><span class="tag">USA</span></div><div class="half o"><span class="tag">UdSSR</span></div>
+      <div class="title"><span class="mono">Q2 LK Geschichte · Ein Entscheidungsspiel · 1950–1975</span><h1>Der „Kalte“ Krieg?</h1>
+      <div class="years"><span>1950</span><i></i><span>1975</span></div></div></div>
+    <div class="sheet stack">
+      <p class="lage">Sie übernehmen in sieben Krisen zwischen 1950 und 1975 nacheinander die Rolle der amerikanischen und der sowjetischen Führung. In jeder Runde lesen Sie Quellen, arbeiten den Konflikt heraus und entscheiden dann. Ihre Entscheidungen bestimmen Ihre eigene Fieberkurve der Kriegsgefahr. Am Ende vergleichen Sie sie mit der historischen Kurve und mit Ihrem Kurs.</p>
+      <div class="auftrag"><b>Leitfrage:</b> ${esc(POSITION.frage)}</div>
+      ${laufend ? `<div class="row"><button class="btn" id="fortsetzen">Weiterspielen (Runde ${S.r + 1})</button><button class="link" id="neu">Neu beginnen</button></div>` : ""}
+    </div>
+    ${laufend ? "" : `<div class="sheet stack">${srv}
+      <div class="row"><button class="btn ghost" id="offline">Ohne Anmeldung spielen</button></div></div>`}
+  </section>`;
+}
+function vIntro(){
+  return `<section class="stack-l"><div class="sheet stack">
+    <span class="mono">Bevor es losgeht</span><h2>Ein „langer Frieden“?</h2>
+    <p class="lage">${esc(POSITION.gaddis)}</p>
+    <div class="auftrag"><b>So läuft jede Runde ab</b><ol>
+      <li>Lage lesen, Quellen auswerten (Herkunft beachten).</li>
+      <li>Konflikt herausarbeiten: Wessen Interesse, wessen Befürchtung?</li>
+      <li>Für die USA entscheiden, dann für die UdSSR. Kurz begründen.</li>
+      <li>Folgen und Realitätscheck lesen, Fieberkurve und Kurs vergleichen.</li></ol></div>
+    <p class="note">Nach jeder Runde sammeln Sie ein Argument für und eines gegen die These vom „langen Frieden“. Am Ende beziehen Sie Position.</p>
+    ${weiter("Erste Runde: Korea 1950", "lage")}
+  </div></section>`;
+}
+function vLage(R, i){
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack">
+    <span class="mono">Lage</span><p class="lage">${esc(R.lage)}</p>
+    ${weiter("Zu den Quellen", "quellen")}</div></section>`;
+}
+function vQuellen(R, i){
+  const q = R.quellen.map((Q, k) => `<blockquote class="${Q.s}"><div class="qh">${seite(Q.s)}<span class="mono">Q${k+1} · ${esc(Q.art)}</span></div>
+    <p class="${Q.art.startsWith("Wörtlich") ? "it" : ""}">${Q.art.startsWith("Wörtlich") ? "„" + esc(Q.t) + "“" : esc(Q.t)}</p><cite>${esc(Q.c)}</cite></blockquote>`).join("");
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack">
+    <span class="mono">Quellen</span>${q}
+    <p class="note">„Wörtlich, übersetzt“ heißt: ins Deutsche übertragener Wortlaut. „Inhalt zusammengefasst“ heißt: Der Inhalt der Quelle ist mit eigenen Worten wiedergegeben.</p>
+    ${weiter("Konflikt herausarbeiten", "konflikt")}</div></section>`;
+}
+function vKonflikt(R, i){
+  const c = S.ch[i], geprueft = c.zuOk;
+  const items = R.aussagen.map((A, k) => {
+    const v = c.zu[k], cls = c.zuCheck && v != null ? (v === A.s ? "right" : "wrong") : "";
+    return `<div class="si ${cls}"><span>${esc(A.t)}</span><span class="b">
+      <button data-zu="${k}" data-s="w" class="${v === "w" ? "on w" : ""}">USA</button><button data-zu="${k}" data-s="o" class="${v === "o" ? "on o" : ""}">UdSSR</button></span></div>`;
+  }).join("");
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack">
+    <span class="mono">Konflikt herausarbeiten</span>
+    <p>Ordnen Sie zu: Welche Seite denkt so? Stützen Sie sich auf die Quellen.</p>
+    <div class="sort">${items}</div>
+    ${geprueft ? "" : `<div class="row"><button class="btn ghost" id="zucheck">Zuordnung prüfen</button><span class="note" id="zufb"></span></div>`}
+    ${geprueft ? `<label><span class="q">Formulieren Sie in einem Satz den Kern des Konflikts.</span>
+      <textarea id="kern" maxlength="400" placeholder="Für die USA … , für die UdSSR …">${esc(c.kern)}</textarea></label>
+      <p class="note" id="kernfb">Mindestens 40 Zeichen.</p>
+      ${c.kernZeigen ? `<div class="histbox"><span class="mono">Vergleichen Sie mit</span><p>${esc(R.kern)}</p></div>${weiter("Zur Entscheidung der USA", "us")}`
+        : `<div class="row"><button class="btn" id="kernok" ${c.kern.trim().length < 40 ? "disabled" : ""}>Satz festhalten</button></div>`}` : ""}
+  </div></section>`;
+}
+function vEntscheidung(R, i, s){
+  const E = s === "us" ? R.us : R.su, c = S.ch[i], sel = c[s];
+  const opts = E.o.map((O, k) => `<button class="opt ${sel === k ? "sel" : ""}" data-pick="${k}"><span class="k">${String.fromCharCode(65 + k)}</span><strong>${esc(O.t)}</strong><small>${esc(O.d)}</small></button>`).join("");
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack ${s === "us" ? "w-side" : "o-side"}">
+    <div class="who">${seite(s === "us" ? "w" : "o")}<span class="mono">Sie sind: ${esc(E.rolle)}</span></div>
+    <h3>${esc(E.frage)}</h3><div class="opts">${opts}</div>
+    ${sel != null ? weiter(s === "us" ? "Perspektive wechseln: UdSSR" : "Entscheidung begründen", s === "us" ? "su" : "begruendung") : ""}
+  </div></section>`;
+}
+function vBegruendung(R, i){
+  const c = S.ch[i];
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack">
+    <span class="mono">Begründung</span>
+    <p>Sie haben entschieden: ${seite("w")} <b>${esc(R.us.o[c.us].t)}</b> und ${seite("o")} <b>${esc(R.su.o[c.su].t)}</b>.</p>
+    <label><span class="q">Begründen Sie Ihre Entscheidungen in ein bis zwei Sätzen.</span>
+    <textarea id="beg" maxlength="400" placeholder="Ich habe so entschieden, weil …">${esc(c.beg)}</textarea></label>
+    ${S.modus === "server" ? `<p class="note">Ihre Begründung erscheint ohne Namen in der Kursübersicht. Bitte keine echten Namen oder persönlichen Angaben.</p>` : ""}
+    <p class="err" id="err" role="alert"></p>
+    <div class="row"><button class="btn" id="begok" ${c.beg.trim().length < 20 ? "disabled" : ""}>Folgen ansehen</button></div>
+  </div></section>`;
+}
+function vFolgen(R, i){
+  const c = S.ch[i], U = R.us.o[c.us], O = R.su.o[c.su];
+  const k = kurve(false), atom = k.atom.includes(i);
+  const karte = (side, E, O2, wahl) => `<div class="card ${side}"><div class="who">${seite(side)}<span class="stamp ${O2.hist ? "h" : "n"}">${O2.hist ? "wie historisch" : "abweichend"}</span></div>
+    <b>${esc(O2.t)}</b>
+    <div class="lens"><span class="mono">So deutet es die Gegenseite</span>${esc(O2.deut)}</div>
+    <p class="check"><span class="mono">Realitätscheck</span><br>${esc(O2.warum)}</p>
+    ${O2.hist ? "" : `<p class="note">Historisch: ${esc(E.o.find(x => x.hist).t)}</p>`}</div>`;
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack">
+    <span class="mono">Folgen</span>
+    ${atom ? `<div class="alarm"><b>Ihre Krise ist außer Kontrolle geraten.</b> Mit diesen Entscheidungen wäre ein Atomkrieg sehr wahrscheinlich geworden. Die Geschichte verlief anders. Das Spiel geht mit dem historischen Verlauf weiter, Ihre Kurve bleibt aber im roten Bereich, damit Sie es in der Auswertung sehen.</div>` : ""}
+    <div class="reveal">${karte("w", R.us, U)}${karte("o", R.su, O)}</div>
+    <div class="histbox"><span class="mono">Was tatsächlich geschah</span><p>${esc(R.hist)}</p></div>
+    <p class="lage">${esc(R.check)}</p>
+    ${weiter("Fieberkurve und Kurs", "kurve")}</div></section>`;
+}
+function verteilung(R, s){
+  const d = S.kd && S.kd.runden[R.id];
+  if (!d || !d.n) return "";
+  const E = s === "us" ? R.us : R.su, z = d[s] || {};
+  return `<div class="dist">${seite(s === "us" ? "w" : "o")}${E.o.map((O, k) => {
+    const n = z[k] || 0, p = Math.round(100 * n / d.n);
+    return `<div class="drow ${O.hist ? "h" : ""}"><span>${String.fromCharCode(65 + k)}: ${esc(O.t)}</span><span class="dbar"><i style="width:${p}%"></i></span><b>${n}</b></div>`;
+  }).join("")}</div>`;
+}
+function vKurve(R, i){
+  const c = S.ch[i], d = S.kd && S.kd.runden[R.id];
+  const stimmen = d && d.stimmen && d.stimmen.length ? `<div class="stack"><span class="mono">Begründungen aus dem Kurs</span>${d.stimmen.map(st => `<blockquote class="kurs"><p>${esc(st.text)}</p><cite>USA ${String.fromCharCode(65 + st.us)}, UdSSR ${String.fromCharCode(65 + st.su)}</cite></blockquote>`).join("")}</div>` : "";
+  const kurs = S.modus === "server" ? (d && d.n ? `<div class="stack"><span class="mono">So hat Ihr Kurs entschieden (${d.n} ${d.n === 1 ? "Person" : "Personen"})</span>${verteilung(R, "us")}${verteilung(R, "su")}</div>${stimmen}`
+      : `<p class="note">Noch keine Kursdaten zu dieser Runde.</p>`) : "";
+  const letzte = i === RUNDEN.length - 1;
+  return `<section class="stack-l">${dossier(R, i)}<div class="sheet stack">
+    <span class="mono">Fieberkurve</span>
+    <div class="chartbox">${svgKurve()}</div>
+    <div class="legend"><span style="--c:var(--ink)">Ihre Kurve</span><span style="--c:var(--hist)" class="dash">historisch</span>${S.modus === "server" ? `<span style="--c:var(--kurs)">Kurs (Durchschnitt)</span>` : ""}</div>
+    ${kurs}
+    <div class="konto"><span class="mono">Für die Leitfrage notieren</span>
+      <p><b class="ok">Spricht für den „langen Frieden“:</b> ${esc(R.pro)}</p>
+      <p><b class="neg">Spricht dagegen:</b> ${esc(R.contra)}</p></div>
+    <div class="row"><button class="btn" id="naechste">${letzte ? "Zur Auswertung" : "Nächste Runde: " + esc(RUNDEN[i + 1].titel)}</button>
+    ${S.modus === "server" ? `<button class="link" id="aktual">Kursdaten aktualisieren</button>` : ""}</div>
+  </div></section>`;
+}
+function vEnde(){
+  const k = kurve(false), hi = kurve(true);
+  const abw = RUNDEN.map((R, i) => ({R, i, d:k[i + 1] - hi[i + 1]})).filter(x => Math.abs(x.d) >= 8);
+  const posKurs = S.kd && S.kd.positionen && S.kd.positionen.length ? `<div class="stack"><span class="mono">Positionen im Kurs (${S.kd.positionen.length})</span>
+      <div class="posline">${S.kd.positionen.map(p => `<i style="left:${p.wert}%"></i>`).join("")}${S.pos.wert != null ? `<i class="me" style="left:${S.pos.wert}%"></i>` : ""}</div>
+      <div class="posends"><span>${esc(POSITION.links)}</span><span>${esc(POSITION.rechts)}</span></div>
+      ${S.kd.positionen.filter(p => p.argument).slice(-8).map(p => `<blockquote class="kurs"><p>${esc(p.argument)}</p><cite>Position ${p.wert} von 100</cite></blockquote>`).join("")}</div>` : "";
+  const log = RUNDEN.map((R, i) => { const c = S.ch[i]; return `<tr><td><b>${esc(R.jahr)}</b><br>${esc(R.titel)}</td><td>${esc(c.kern)}</td><td>USA: ${c.us != null ? esc(R.us.o[c.us].t) : "–"}<br>UdSSR: ${c.su != null ? esc(R.su.o[c.su].t) : "–"}</td><td>${esc(c.beg)}</td><td>${k[i + 1] ?? "–"} / ${hi[i + 1]}</td></tr>`; }).join("");
+  return `<section class="stack-l"><div class="sheet stack">
+    <span class="mono">Auswertung</span><h2>Ihre Fieberkurve 1950–1975</h2>
+    <div class="chartbox">${svgKurve()}</div>
+    <div class="legend"><span style="--c:var(--ink)">Ihre Kurve</span><span style="--c:var(--hist)" class="dash">historisch</span>${S.modus === "server" ? `<span style="--c:var(--kurs)">Kurs (Durchschnitt)</span>` : ""}</div>
+    <p>${abw.length ? "Ihre Kurve weicht vor allem hier deutlich von der historischen ab: " + abw.map(x => `${esc(x.R.titel)} (${x.d > 0 ? "+" : ""}${x.d})`).join(", ") + "." : "Ihre Kurve folgt weitgehend der historischen. Prüfen Sie, ob Sie die Entscheidungen auch wirklich überzeugt haben."}</p>
+    <div class="auftrag"><b>Zum Nachdenken:</b> Die historische Kurve ist eine Deutung, keine Messung. Wie würden Sie die Kriegsgefahr 1962 im Vergleich zu 1950 einschätzen, und woran machen Sie das fest?</div>
+  </div>
+  <div class="sheet stack">
+    <span class="mono">Position beziehen</span><h2>${esc(POSITION.frage)}</h2>
+    <p class="lage">${esc(POSITION.gaddis)}</p>
+    <details><summary>Ihre gesammelten Argumente aus allen Runden</summary><div class="stack">
+      ${RUNDEN.map(R => `<p><b>${esc(R.titel)}:</b> <span class="ok">+</span> ${esc(R.pro)} <span class="neg">–</span> ${esc(R.contra)}</p>`).join("")}</div></details>
+    <label><span class="q">Wo stehen Sie?</span>
+      <input type="range" id="posw" min="0" max="100" step="1" value="${S.pos.wert ?? 50}" aria-label="Position zwischen den beiden Thesen"></label>
+    <div class="posends"><span>${esc(POSITION.links)}</span><span>${esc(POSITION.rechts)}</span></div>
+    <label><span class="q">Ihr wichtigstes Argument (mit Beispiel aus einer Runde)</span>
+      <textarea id="posa" maxlength="600">${esc(S.pos.arg)}</textarea></label>
+    <p class="err" id="err" role="alert"></p>
+    <div class="row"><button class="btn" id="posok">${S.pos.gesendet ? "Position aktualisieren" : "Position festhalten"}</button>${S.pos.gesendet ? `<span class="ok">Gespeichert.</span>` : ""}</div>
+    ${posKurs}
+  </div>
+  <div class="sheet stack">
+    <span class="mono">Logbuch</span><p class="note">Kopieren Sie das Logbuch in Ihr OneNote-Kursnotizbuch.</p>
+    <div class="tbl"><table class="log" id="log"><thead><tr><th>Runde</th><th>Kern des Konflikts</th><th>Entscheidungen</th><th>Begründung</th><th>Fieber eigen / hist.</th></tr></thead><tbody>${log}</tbody></table></div>
+    <div class="row"><button class="btn ghost" id="kopie">Logbuch kopieren</button><span class="note" id="kopiefb"></span><button class="link" id="neu">Neu beginnen</button></div>
+  </div></section>`;
+}
+
+/* ---------- Ablauf ---------- */
+function render(){
+  kopf();
+  const i = S.r, R = RUNDEN[i];
+  const p = S.phase;
+  app.innerHTML = p === "start" ? vStart() : p === "intro" ? vIntro() : p === "ende" ? vEnde()
+    : p === "lage" ? vLage(R, i) : p === "quellen" ? vQuellen(R, i) : p === "konflikt" ? vKonflikt(R, i)
+    : p === "us" || p === "su" ? vEntscheidung(R, i, p) : p === "begruendung" ? vBegruendung(R, i)
+    : p === "folgen" ? vFolgen(R, i) : vKurve(R, i);
+  binden();
+}
+const $ = id => document.getElementById(id);
+function fehlerAnzeigen(t){ const e = $("err"); if (e) e.textContent = t; }
+
+function binden(){
+  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go));
+  const i = S.r, R = RUNDEN[i], c = S.ch[i];
+  if (S.phase === "start") {
+    const f = $("login");
+    if (f) f.onsubmit = async ev => {
+      ev.preventDefault();
+      const d = Object.fromEntries(new FormData(f));
+      try {
+        const j = await api("anmelden", {kurs:d.kurs, name:d.name, pin:d.pin});
+        S.modus = "server"; S.token = j.token; S.name = j.name; S.kurs = j.kurs; S.kursname = j.kursname;
+        if (j.stand && j.stand.ch && j.stand.ch.length === RUNDEN.length) { Object.assign(S, j.stand); }
+        else { S.r = 0; S.ch = frisch().ch; S.pos = frisch().pos; S.phase = "intro"; }
+        if (S.phase === "start") S.phase = "intro";
+        save(); holeKurs(); render();
+      } catch(e) { fehlerAnzeigen(e.message); }
+    };
+    if ($("offline")) $("offline").onclick = () => { S.modus = "lokal"; go("intro"); };
+    if ($("fortsetzen")) $("fortsetzen").onclick = () => { if (S.phase === "start") S.phase = "intro"; save(); holeKurs(); render(); };
+  }
+  if ($("neu")) $("neu").onclick = () => {
+    if (!confirm("Wirklich neu beginnen? Ihr bisheriger Spielstand auf diesem Gerät wird gelöscht.")) return;
+    const m = {modus:S.modus, token:S.token, name:S.name, kurs:S.kurs, kursname:S.kursname};
+    S = Object.assign(frisch(), m); S.phase = S.modus ? "intro" : "start"; save(); render();
+  };
+  if (S.phase === "konflikt") {
+    document.querySelectorAll("[data-zu]").forEach(b => b.onclick = () => { c.zu[b.dataset.zu] = b.dataset.s; c.zuCheck = false; save(); render(); });
+    if ($("zucheck")) $("zucheck").onclick = () => {
+      c.zuCheck = true;
+      const alle = R.aussagen.every((A, k) => c.zu[k] != null), richtig = R.aussagen.every((A, k) => c.zu[k] === A.s);
+      if (richtig) c.zuOk = true;
+      save(); render();
+      if (!richtig && $("zufb")) $("zufb").textContent = alle ? "Noch nicht ganz. Prüfen Sie die rot markierten Aussagen an den Quellen." : "Bitte alle Aussagen zuordnen.";
+    };
+    if ($("kern")) $("kern").oninput = e => { c.kern = e.target.value; save(); if ($("kernok")) $("kernok").disabled = c.kern.trim().length < 40; };
+    if ($("kernok")) $("kernok").onclick = () => { c.kernZeigen = true; save(); render(); };
+  }
+  if (S.phase === "us" || S.phase === "su") document.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => { c[S.phase] = +b.dataset.pick; c.gesendet = false; save(); render(); });
+  if (S.phase === "begruendung") {
+    $("beg").oninput = e => { c.beg = e.target.value; save(); $("begok").disabled = c.beg.trim().length < 20; };
+    $("begok").onclick = async () => {
+      if (S.modus === "server") {
+        const k = kurve(false);
+        try { const j = await api("entscheidung", {runde:R.id, us:c.us, su:c.su, fieber:k[i + 1], begruendung:c.beg}); S.kd = j.kurs; c.gesendet = true; }
+        catch(e) { /* Offline weiterspielen, später erneut senden */ c.gesendet = false; }
+      }
+      go("folgen");
+    };
+  }
+  if (S.phase === "kurve") {
+    $("naechste").onclick = () => { if (i === RUNDEN.length - 1) { go("ende"); } else { S.r = i + 1; go("lage"); } nachsenden(); };
+    if ($("aktual")) $("aktual").onclick = async () => { await holeKurs(); render(); };
+  }
+  if (S.phase === "ende") {
+    $("posw").oninput = e => { S.pos.wert = +e.target.value; save(); };
+    $("posa").oninput = e => { S.pos.arg = e.target.value; save(); };
+    $("posok").onclick = async () => {
+      if (S.pos.wert == null) S.pos.wert = +$("posw").value;
+      if (S.pos.arg.trim().length < 20) { fehlerAnzeigen("Bitte ein Argument mit mindestens 20 Zeichen formulieren."); return; }
+      if (S.modus === "server") {
+        try { const j = await api("position", {wert:S.pos.wert, argument:S.pos.arg}); S.kd = j.kurs; }
+        catch(e) { fehlerAnzeigen("Konnte nicht gesendet werden: " + e.message); return; }
+      }
+      S.pos.gesendet = true; save(); render();
+    };
+    $("kopie").onclick = async () => {
+      const t = $("log").innerText;
+      try { await navigator.clipboard.writeText(t); $("kopiefb").textContent = "Kopiert."; }
+      catch(e) { const r = document.createRange(); r.selectNode($("log")); getSelection().removeAllRanges(); getSelection().addRange(r); $("kopiefb").textContent = "Markiert. Jetzt mit Strg+C kopieren."; }
+    };
+  }
+}
+async function holeKurs(){
+  if (S.modus !== "server" || !S.token) return;
+  try { const j = await api("kurs"); S.kd = j.kurs; save(); if (S.phase === "kurve" || S.phase === "ende") render(); } catch(e) {}
+}
+async function nachsenden(){
+  if (S.modus !== "server") return;
+  const k = kurve(false);
+  for (let i = 0; i < RUNDEN.length; i++) {
+    const c = S.ch[i];
+    if (c.us == null || c.su == null || c.gesendet || !c.beg) continue;
+    try { await api("entscheidung", {runde:RUNDEN[i].id, us:c.us, su:c.su, fieber:k[i + 1], begruendung:c.beg}); c.gesendet = true; save(); } catch(e) { return; }
+  }
+}
+
+render();
+pruefeServer();
+if (S.modus === "server") { holeKurs(); nachsenden(); }
+</script>
+</body>
+</html>

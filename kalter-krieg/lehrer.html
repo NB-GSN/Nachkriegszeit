@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Lehreransicht – Der „Kalte“ Krieg?</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,500..800&family=IBM+Plex+Sans:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="stil.css">
+<style>
+.wrap{max-width:1180px}
+.kurse{display:flex;flex-wrap:wrap;gap:8px}
+.kurse button{font:600 .95rem var(--f-body);padding:10px 14px;border-radius:4px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink);cursor:pointer}
+.kurse button.sel{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.code{font-family:var(--f-mono);font-size:2.2rem;font-weight:600;letter-spacing:.2em}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button{font:600 .9rem var(--f-body);padding:8px 12px;border-radius:4px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink);cursor:pointer}
+.tabs button.sel{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+.wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.post{border:1px solid var(--line);border-radius:4px;padding:12px 14px;background:var(--paper);display:flex;flex-direction:column;gap:8px}
+.post.hid{opacity:.45}
+.post.mark{border-color:var(--gold);box-shadow:inset 0 0 0 2px var(--gold)}
+.post .meta{font-family:var(--f-mono);font-size:.72rem;color:var(--muted);letter-spacing:.04em}
+.post .act{display:flex;gap:12px}
+.beamer .post .act,.beamer .post .meta .nm{display:none}
+.beamer{font-size:21px}
+.beamer .post p{font-size:1.15rem}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+@media (max-width:820px){.two{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main class="wrap" id="app"></main>
+<script>
+const API_URL = new URLSearchParams(location.search).get("api") || "api.php";
+</script>
+<script src="inhalte.js"></script>
+<script>
+"use strict";
+const app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const L = k => String.fromCharCode(65 + k);
+const Z = {pw: sessionStorage.getItem("kk-lehrer") || "", kurse:null, kurs:null, daten:null, tab:"uebersicht", runde:RUNDEN[0].id, beamer:false, nurMarkiert:false, neu:null, fehler:""};
+
+async function api(a, d){
+  const res = await fetch(API_URL + "?a=" + a, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(Object.assign({passwort:Z.pw}, d || {}))});
+  const j = await res.json().catch(() => ({ok:false, fehler:"Server antwortet nicht."}));
+  if (!j.ok) throw new Error(j.fehler || "Fehler");
+  return j;
+}
+async function ladeKurse(){ const j = await api("lehrer_kurse"); Z.kurse = j.kurse; }
+async function ladeDaten(){ if (!Z.kurs) return; const j = await api("lehrer_daten", {kurs:Z.kurs}); Z.daten = j.kurs; }
+
+function kurveSvg(){
+  const W = 900, H = 300, Lx = 44, Rr = 14, T = 16, B = 50, n = RUNDEN.length;
+  const x = i => Lx + i * (W - Lx - Rr) / n, y = v => T + (100 - v) * (H - T - B) / 100;
+  const pfad = (pts, cls, dash) => { let d = ""; pts.forEach((v, i) => { if (v == null) return; d += (d ? "L" : "M") + x(i) + " " + y(v); });
+    return `<path d="${d}" class="${cls}" fill="none" stroke-width="3" ${dash ? 'stroke-dasharray="7 5"' : ""}/>` + pts.map((v, i) => v == null ? "" : `<circle cx="${x(i)}" cy="${y(v)}" r="4" class="${cls}"/>`).join(""); };
+  let g = "";
+  [0,25,50,75,100].forEach(v => g += `<line x1="${Lx}" x2="${W-Rr}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${Lx-8}" y="${y(v)+4}" text-anchor="end" class="ax">${v}</text>`);
+  g += `<rect x="${Lx}" y="${y(100)}" width="${W-Lx-Rr}" height="${y(85)-y(100)}" class="zone"/>`;
+  ["Start"].concat(RUNDEN.map(R => R.titel)).forEach((t, i) => g += `<text x="${x(i)}" y="${H-B+20}" text-anchor="middle" class="ax sm">${esc(t.length > 16 ? t.slice(0, 15) + "…" : t)}</text>`);
+  const hist = [START_FIEBER].concat(RUNDEN.map(R => R.fieber));
+  const kurs = [START_FIEBER].concat(RUNDEN.map(R => (Z.daten.runden[R.id] || {}).fieber ?? null));
+  return `<svg viewBox="0 0 ${W} ${H}">${g}${pfad(hist, "c-hist", true)}${pfad(kurs, "c-kurs", false)}</svg>`;
+}
+function verteilung(R, s){
+  const d = Z.daten.runden[R.id]; if (!d) return `<p class="note">Noch keine Entscheidungen.</p>`;
+  const E = s === "us" ? R.us : R.su;
+  return `<div class="dist"><span class="side ${s === "us" ? "w" : "o"}">${s === "us" ? "USA" : "UdSSR"}</span>${E.o.map((O, k) => { const n = (d[s] || {})[k] || 0, p = Math.round(100 * n / d.n);
+    return `<div class="drow ${O.hist ? "h" : ""}"><span>${L(k)}: ${esc(O.t)}</span><span class="dbar"><i style="width:${p}%"></i></span><b>${n}</b></div>`; }).join("")}</div>`;
+}
+
+function vLogin(){
+  return `<div class="sheet stack" style="max-width:520px;margin:40px auto"><span class="mono">Der „Kalte“ Krieg?</span><h2>Lehreransicht</h2>
+    <form id="lf" class="stack"><label><span class="q">Passwort (aus api.php)</span><input type="password" name="pw" required autofocus></label>
+    <p class="err">${esc(Z.fehler)}</p><div class="row"><button class="btn">Anmelden</button></div></form></div>`;
+}
+function vHaupt(){
+  const kurse = Z.kurse.map(k => `<button data-kurs="${esc(k.code)}" class="${k.code === Z.kurs ? "sel" : ""}">${esc(k.name)} · ${esc(k.code)} · ${k.spielende}</button>`).join("");
+  let inhalt = "";
+  if (Z.kurs && Z.daten) {
+    const D = Z.daten, R = RUNDEN.find(r => r.id === Z.runde);
+    const tabs = `<div class="tabs">${[["uebersicht","Übersicht"],["runde","Runden"],["position","Positionen"]].map(([k, t]) => `<button data-tab="${k}" class="${Z.tab === k ? "sel" : ""}">${t}</button>`).join("")}
+      <span style="flex:1"></span><button id="reload">Aktualisieren</button><button id="beamer" class="${Z.beamer ? "sel" : ""}">Beamer-Modus</button></div>`;
+    if (Z.tab === "uebersicht") {
+      inhalt = `${tabs}<div class="sheet stack"><span class="mono">${D.spielende} angemeldet</span><h2>Fieberkurve des Kurses</h2>
+        <div class="chartbox">${kurveSvg()}</div>
+        <div class="legend"><span style="--c:var(--hist)" class="dash">historisch</span><span style="--c:var(--kurs)">Kurs (Durchschnitt)</span></div>
+        <table class="log"><thead><tr><th>Runde</th><th>Teilnahmen</th><th>wie historisch (USA / UdSSR)</th><th>Kursfieber / hist.</th></tr></thead><tbody>
+        ${RUNDEN.map(R => { const d = D.runden[R.id]; if (!d) return `<tr><td>${esc(R.titel)}</td><td>0</td><td>–</td><td>– / ${R.fieber}</td></tr>`;
+          const hu = R.us.o.findIndex(o => o.hist), hs = R.su.o.findIndex(o => o.hist);
+          return `<tr><td>${esc(R.titel)}</td><td>${d.n}</td><td>${Math.round(100 * ((d.us || {})[hu] || 0) / d.n)} % / ${Math.round(100 * ((d.su || {})[hs] || 0) / d.n)} %</td><td>${d.fieber} / ${R.fieber}</td></tr>`; }).join("")}</tbody></table></div>`;
+    } else if (Z.tab === "runde") {
+      const d = D.runden[R.id] || {stimmen:[]};
+      const st = (d.stimmen || []).filter(s => !Z.nurMarkiert || s.markiert).filter(s => !Z.beamer || !s.versteckt);
+      inhalt = `${tabs}<div class="tabs">${RUNDEN.map(r => `<button data-runde="${r.id}" class="${r.id === Z.runde ? "sel" : ""}">${esc(r.titel)}</button>`).join("")}</div>
+        <div class="sheet stack ${Z.beamer ? "beamer" : ""}"><span class="mono">${esc(R.jahr)} · ${d.n || 0} Entscheidungen</span><h2>${esc(R.titel)}</h2>
+        <div class="two">${verteilung(R, "us")}${verteilung(R, "su")}</div>
+        <div class="row"><label><input type="checkbox" id="nm" ${Z.nurMarkiert ? "checked" : ""}> nur markierte Begründungen zeigen</label></div>
+        <div class="wall">${st.map(s => `<div class="post ${s.versteckt ? "hid" : ""} ${s.markiert ? "mark" : ""}">
+          <p>${esc(s.text)}</p><span class="meta">USA ${L(s.us)} · UdSSR ${L(s.su)} <span class="nm">· ${esc(s.name)}</span></span>
+          <span class="act"><button class="link" data-b="${s.spieler}" data-f="markiert" data-w="${s.markiert ? 0 : 1}">${s.markiert ? "Markierung lösen" : "Für Beamer markieren"}</button>
+          <button class="link" data-b="${s.spieler}" data-f="versteckt" data-w="${s.versteckt ? 0 : 1}">${s.versteckt ? "Wieder zeigen" : "Ausblenden"}</button></span></div>`).join("") || `<p class="note">Noch keine Begründungen.</p>`}</div></div>`;
+    } else {
+      const P = D.positionen.filter(p => !Z.nurMarkiert || p.markiert).filter(p => !Z.beamer || !p.versteckt);
+      inhalt = `${tabs}<div class="sheet stack ${Z.beamer ? "beamer" : ""}"><span class="mono">${D.positionen.length} Positionen</span><h2>${esc(POSITION.frage)}</h2>
+        <div class="posline">${D.positionen.map(p => `<i style="left:${p.wert}%"></i>`).join("")}</div>
+        <div class="posends"><span>${esc(POSITION.links)}</span><span>${esc(POSITION.rechts)}</span></div>
+        <div class="row"><label><input type="checkbox" id="nm" ${Z.nurMarkiert ? "checked" : ""}> nur markierte Argumente zeigen</label></div>
+        <div class="wall">${P.sort((a, b) => a.wert - b.wert).map(p => `<div class="post ${p.versteckt ? "hid" : ""} ${p.markiert ? "mark" : ""}">
+          <p>${esc(p.argument)}</p><span class="meta">Position ${p.wert} <span class="nm">· ${esc(p.name)}</span></span>
+          <span class="act"><button class="link" data-p="${p.spieler}" data-f="markiert" data-w="${p.markiert ? 0 : 1}">${p.markiert ? "Markierung lösen" : "Für Beamer markieren"}</button>
+          <button class="link" data-p="${p.spieler}" data-f="versteckt" data-w="${p.versteckt ? 0 : 1}">${p.versteckt ? "Wieder zeigen" : "Ausblenden"}</button></span></div>`).join("") || `<p class="note">Noch keine Positionen.</p>`}</div></div>`;
+    }
+    inhalt += `<div class="row" style="margin-top:20px"><button class="link" id="del">Alle Daten dieses Kurses löschen</button></div>`;
+  }
+  return `<div class="stack"><div class="row"><h2 style="flex:1">Lehreransicht</h2><button class="link" id="logout">Abmelden</button></div>
+    <div class="sheet stack"><span class="mono">Kurse</span><div class="kurse">${kurse || `<span class="note">Noch kein Kurs angelegt.</span>`}</div>
+      <form id="nk" class="row"><input type="text" name="name" placeholder="Name, z. B. Q2 GE LK 1" maxlength="60" style="max-width:320px" required><button class="btn ghost">Kurs anlegen</button></form>
+      ${Z.neu ? `<div class="histbox"><span class="mono">Kurscode für die Lernenden</span><div class="code">${esc(Z.neu)}</div></div>` : ""}
+      <p class="err">${esc(Z.fehler)}</p></div>${inhalt}</div>`;
+}
+
+function render(){
+  app.innerHTML = Z.kurse ? vHaupt() : vLogin();
+  const q = s => document.querySelector(s), qa = s => document.querySelectorAll(s);
+  if (q("#lf")) q("#lf").onsubmit = async e => { e.preventDefault(); Z.pw = new FormData(e.target).get("pw"); await start(); };
+  if (!Z.kurse) return;
+  q("#logout").onclick = () => { sessionStorage.removeItem("kk-lehrer"); Z.pw = ""; Z.kurse = null; render(); };
+  q("#nk").onsubmit = async e => { e.preventDefault(); try { const j = await api("lehrer_kurs_anlegen", {name:new FormData(e.target).get("name")}); Z.neu = j.code; Z.kurs = j.code; await ladeKurse(); await ladeDaten(); Z.fehler = ""; } catch(x) { Z.fehler = x.message; } render(); };
+  qa("[data-kurs]").forEach(b => b.onclick = async () => { Z.kurs = b.dataset.kurs; Z.neu = null; await ladeDaten(); render(); });
+  qa("[data-tab]").forEach(b => b.onclick = () => { Z.tab = b.dataset.tab; render(); });
+  qa("[data-runde]").forEach(b => b.onclick = () => { Z.runde = b.dataset.runde; render(); });
+  if (q("#reload")) q("#reload").onclick = async () => { await ladeDaten(); await ladeKurse(); render(); };
+  if (q("#beamer")) q("#beamer").onclick = () => { Z.beamer = !Z.beamer; render(); };
+  if (q("#nm")) q("#nm").onchange = e => { Z.nurMarkiert = e.target.checked; render(); };
+  qa("[data-b]").forEach(b => b.onclick = async () => { await api("lehrer_beitrag", {typ:"entscheidung", spieler:+b.dataset.b, runde:Z.runde, feld:b.dataset.f, wert:+b.dataset.w}); await ladeDaten(); render(); });
+  qa("[data-p]").forEach(b => b.onclick = async () => { await api("lehrer_beitrag", {typ:"position", spieler:+b.dataset.p, feld:b.dataset.f, wert:+b.dataset.w}); await ladeDaten(); render(); });
+  if (q("#del")) q("#del").onclick = async () => {
+    if (!confirm("Alle Daten des Kurses " + Z.kurs + " endgültig löschen? Das kann nicht rückgängig gemacht werden.")) return;
+    await api("lehrer_kurs_loeschen", {kurs:Z.kurs}); Z.kurs = null; Z.daten = null; await ladeKurse(); render();
+  };
+}
+async function start(){
+  try { await ladeKurse(); sessionStorage.setItem("kk-lehrer", Z.pw); Z.fehler = ""; } catch(e) { Z.kurse = null; Z.fehler = e.message; }
+  render();
+}
+if (Z.pw) start(); else render();
+</script>
+</body>
+</html>
